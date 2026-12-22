@@ -102,7 +102,7 @@ findings up to date and notes the next step.
 - **Checks become tests.** Each task lands with its own tests and a green gate, and by the last task every `Done when` check has a test in the project's own suite, so the gate enforces it from then on.
 - **No check-ins.** When the plan is wrong or silent, the build decides and logs the decision with its reason. It stops only for destructive, security-sensitive or outward-facing actions, or a plan that needs redoing.
 - **One review.** At the end, a single fresh-context agent checks every `Done when` item by running it, says whether a test would catch it breaking, looks for bugs in the branch diff, and tries to falsify the `Verified` findings.
-- **Learning.** At close-out it proposes at most three gotchas for the project's `CLAUDE.md`, and adds only those you accept.
+- **Learning.** At close-out it proposes at most three gotchas and adds only those you accept. One that concerns only certain files goes into a `.claude/rules/` file scoped to them with `paths:`, so it loads only when they are read; the rest go into the project's `CLAUDE.md`.
 
 ## With project-templates
 
