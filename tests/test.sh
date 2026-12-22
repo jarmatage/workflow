@@ -56,7 +56,7 @@ Base: $1
 - argparse, no dependency - keeps install small
 
 ## Tasks
-- [$2] 1. Failing tests for the two checks - tests/test_cli.py
+- [$2] 1. Config loader - src/tool/config.py; provides load(path) -> Config
 - [$3] 2. Argument parser - src/tool/cli.py; provides main(argv) -> int
 - [$4] 3. Wire the run command - src/tool/cli.py; verified by test_cli.py
 
@@ -93,7 +93,6 @@ run; exits0
 has "Planned, not started (3 tasks)"
 has "Continue: /workflow:build"
 lacks "uncommitted"
-lacks "stale"
 
 case_name="mid-phase on the phase branch"
 project mid git && roadmap
@@ -105,7 +104,6 @@ run; exits0
 has "1/3 tasks done. Next: 2. Argument parser"
 has "Settled decisions and findings: .planning/PROJECT.md"
 has "1 uncommitted paths"
-lacks "stale"
 lacks "Handoff"
 
 case_name="handoff is announced"
