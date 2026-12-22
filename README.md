@@ -27,6 +27,34 @@ plan; the build then runs to the end of the phase without checking in.
 
 Small changes do not need any of this. Ask for them directly.
 
+## Run the loop unattended
+
+`scripts/workflow` runs that loop for you inside
+[herdr](https://herdr.dev), a terminal multiplexer that knows when an agent is
+waiting. Each step is an ordinary Claude session in a tab of its own, so you can
+watch it, type into it, and answer its questions there. The script itself uses
+no tokens.
+
+`/workflow:init` offers to link it as `~/.local/bin/workflow`. Then, in a herdr
+pane at the project's root:
+
+```sh
+workflow                                   # plan and build one phase, then stop
+workflow --max-phases 3                    # or three; 0 for no limit
+workflow --plan-model opus --build-model sonnet
+workflow -- --permission-mode auto         # arguments for every Claude session
+```
+
+It needs Python 3.9 or later, and stops at once if it is not inside herdr.
+
+- **When you are needed.** A session with a question shows as blocked, and herdr notifies you if its notifications are on (`[ui.toast]` in its config). The script notifies you itself when a session stops for three minutes with its step unfinished, and when the run ends.
+- **What it settles without you.** A plan counts as approved once its open questions are answered. A finished phase is merged into the branch you started from if the gate passes and no confirmed review finding is left. Proposed gotchas go to the Backlog as `Gotcha:` lines. It never pushes.
+- **Permissions.** Sessions use your normal permission settings, so a prompt also waits for you. An allowlist or auto mode avoids most of them.
+- **Stopping.** Ctrl+C stops the script, not the session it was watching. Run it again to pick that session up, or to go on from wherever the files say the project stands.
+- **Cost.** `--max-phases` is the limit; there is no spending cap. It never retries a step.
+
+It works in your checkout, so leave that alone while a phase is being built.
+
 ## What it keeps
 
 Everything lives in `.planning/`, committed with the code:
@@ -39,7 +67,9 @@ Everything lives in `.planning/`, committed with the code:
 
 A phase file exists only while its phase is open. When the phase closes, a few
 `As built` lines go into the roadmap, lasting decisions and findings go into
-`PROJECT.md`, and the file is deleted. Git keeps the full plan.
+`PROJECT.md`, and the file is deleted. Git keeps the full plan. Closing a phase
+also drops findings from `PROJECT.md` that a test now enforces or the code makes
+obvious, so that the file every plan and build reads does not only grow.
 
 ## What a later session can rely on
 
@@ -95,12 +125,12 @@ findings up to date and notes the next step.
 
 ## How a phase is built
 
-- **One branch per phase**, named after the phase file, with one commit per task. The plugin never merges or pushes without asking.
+- **One branch per phase**, named after the phase file, with one commit per task. The plugin never pushes or merges without asking, except that [the runner](#run-the-loop-unattended) merges finished phases locally.
 - **Inline.** The session that reads the plan implements all of it. Subagents are used only to explore unfamiliar code and for the review.
-- **Checks first.** The first task of every plan turns the phase's `Done when` checks into failing tests in the project's own suite, so the project's gate enforces them. The gate is therefore red until the last task, and the build is told to expect that.
+- **Checks become tests.** Each task lands with its own tests and a green gate, and by the last task every `Done when` check has a test in the project's own suite, so the gate enforces it from then on.
 - **No check-ins.** When the plan is wrong or silent, the build decides and logs the decision with its reason. It stops only for destructive, security-sensitive or outward-facing actions, or a plan that needs redoing.
-- **One review.** At the end, a single fresh-context agent checks every `Done when` item by running it, looks for bugs in the branch diff, and tries to falsify the `Verified` findings.
-- **Learning.** At close-out it proposes at most three gotchas for the project's `CLAUDE.md`, and adds only those you accept.
+- **One review.** At the end, a single fresh-context agent checks every `Done when` item by running it, says whether a test would catch it breaking, looks for bugs in the branch diff, and tries to falsify the `Verified` findings.
+- **Learning.** At close-out it proposes at most three gotchas and adds only those you accept. One that concerns only certain files goes into a `.claude/rules/` file scoped to them with `paths:`, so it loads only when they are read; the rest go into the project's `CLAUDE.md`.
 
 ## With project-templates
 
@@ -121,15 +151,9 @@ from the templates, provided their `CLAUDE.md` names those commands.
 State is kept in `.planning/` and not `docs/` because the Python templates
 build everything under `docs/` into the documentation site.
 
-Two interactions to know about:
-
-- The templates' stop hook runs `just check` whenever the tree has changed. If
-  you pause with half-finished code that fails the gate, the hook hands the
-  failure back up to three times before giving up.
-- The templates' commit hooks run the format, lint and type checks, but not
-  the tests. A phase's first commit holds tests for code that does not exist
-  yet, so the plan gives that task stubs to keep those checks passing, and the
-  build never bypasses a commit hook.
+One interaction to know about: the templates' stop hook runs `just check`
+whenever the tree has changed. If you pause with half-finished code that fails
+the gate, the hook hands the failure back up to three times before giving up.
 
 ## What it costs in context
 
@@ -137,7 +161,7 @@ Two interactions to know about:
 | --- | --- |
 | Every session, unmanaged project | Nothing. The skills are slash-only, so not even their descriptions are loaded. |
 | Every session, managed project | The status lines: under 700 bytes. |
-| Invoking a skill | That skill's text: 1.1 to 4 KB each, 11.5 KB for all four. |
+| Invoking a skill | That skill's text: 1 to 4 KB each, 12 KB for all four. |
 
 `just test` enforces these budgets: 700 bytes for the status, 4000 per skill.
 
@@ -160,7 +184,7 @@ what the model no longer needs to be told.
 ## Develop
 
 ```sh
-just test       # the hook against throwaway projects, plus the size budgets
+just test       # the hook and the runner against throwaway projects, plus the size budgets
 just validate   # the plugin and marketplace manifests
 just check      # both
 just budget     # bytes per skill

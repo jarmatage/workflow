@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Plan and build roadmap phases one after another, each step in its own herdr tab.
+
+Run it in a herdr pane, from the root of a project that /workflow:init has set
+up. Every step is an ordinary Claude session: watch it, type into it, and answer
+its questions in its tab. This script spends no tokens. It only watches the
+sessions' status and moves on once .planning/ and git show a step is finished,
+so it can be stopped and started again at any point.
+
+Arguments after `--` go to every Claude session, for example:
+  workflow --max-phases 3 -- --permission-mode auto
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+POLL = 5  # seconds between looks at a session
+SETTLE = 5  # how long a session must stay idle before its step can count as finished
+STALLED = 180  # idle this long with the step unfinished: the user is needed
+
+PLUGIN = Path(__file__).resolve().parent.parent
+
+# Overrides the few places where the skills wait for the user.
+UNATTENDED = """\
+This session was started by the workflow runner and the user may be away. Where
+the workflow skills differ from what follows, follow this.
+
+- Ask every question with the AskUserQuestion tool, never in plain text at the end of a turn.
+- /workflow:plan: once the gray areas are settled, or if there are none, the plan counts as approved. Commit it without asking, then stop.
+- /workflow:build: instead of asking about gotchas, put the ones you would propose in the roadmap's Backlog as part of the close-out commit, each starting with `Gotcha:`.
+- /workflow:build: once closed out, if the project's gate passes and no confirmed review finding is left unfixed, merge the phase's branch into the local branch `{into}` without asking and stay on `{into}`. Otherwise ask.
+- Never push.
+"""
+
+
+class Stop(Exception):
+    """The run cannot go on without the user."""
+
+
+class HerdrError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Position(NamedTuple):
+    step: str  # plan, build, merge (closed out, not merged) or finished
+    phase: int = 0
+    branch: str = ""
+
+
+def say(message):
+    print(time.strftime("%H:%M:%S"), message, flush=True)
+
+
+def herdr(*args):
+    """Run a herdr command and return its result: parsed, or as text if it prints text."""
+    done = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    try:
+        reply = json.loads(done.stdout or done.stderr)
+    except ValueError:
+        if done.returncode == 0:
+            return done.stdout
+        reply = {}
+    if done.returncode or "error" in reply:
+        error = reply.get("error", {})
+        message = error.get("message") or done.stderr.strip() or f"herdr {args[0]} {args[1]} failed"
+        raise HerdrError(error.get("code", ""), message)
+    return reply.get("result", {})
+
+
+def notify(title, body, sound):
+    say(f"{title}: {body}")
+    try:
+        herdr("notification", "show", title, "--body", body, "--sound", sound)
+    except HerdrError:
+        pass  # the message is in this tab either way
+
+
+def git(*args):
+    """Run git and return its output, or None if it failed."""
+    done = subprocess.run(["git", *args], capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def position():
+    """Where the project stands. Reads the same conventions as hooks/state.sh."""
+    try:
+        roadmap = Path(".planning/ROADMAP.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Stop("no .planning/ROADMAP.md here; run this from the root of a project set up with /workflow:init")
+    plans = sorted(Path(".planning").glob("phase-*.md"))
+    current = git("branch", "--show-current")
+    if len(plans) > 1:
+        raise Stop(f"{len(plans)} phase files in .planning/, but only one phase may be open")
+
+    if not plans:
+        if current and current.startswith("phase/"):
+            return Position("merge", branch=current)
+        phases = re.findall(r"^- \[([ xX])\] (\d+)\. ", roadmap, re.M)
+        if not phases:
+            raise Stop(".planning/ROADMAP.md has no phase lines of the form '- [ ] 1. Name - goal'")
+        unfinished = [int(number) for tick, number in phases if tick == " "]
+        return Position("plan", unfinished[0]) if unfinished else Position("finished")
+
+    plan = plans[0].as_posix()
+    match = re.fullmatch(r"phase-((\d+).*)", plans[0].stem)
+    if not match:
+        raise Stop(f"{plan} is not named phase-NN-<slug>.md")
+    branch, phase = f"phase/{match[1]}", int(match[2])
+    if current != branch and git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"):
+        if git("cat-file", "-e", f"{branch}:./{plan}") is None:
+            return Position("merge", phase, branch)
+        return Position("build", phase)
+    if current == branch:
+        return Position("build", phase)
+    # Approving a plan is what commits it, so an uncommitted one is still being planned.
+    committed = git("cat-file", "-e", f"HEAD:./{plan}") is not None and not git("status", "--porcelain", "--", plan)
+    return Position("build" if committed else "plan", phase)
+
+
+def advanced(before, now):
+    if before.step == "plan":
+        return now.step == "build"
+    return now.step == "finished" or (now.step == "plan" and now.phase != before.phase)
+
+
+def merge_target():
+    """The branch that finished phases are merged into."""
+    current = git("branch", "--show-current")
+    if not current:
+        raise Stop("no branch is checked out; check out the one that phases are merged into")
+    if not current.startswith("phase/"):
+        return current
+    # Resuming on a phase's branch: it started from the commit in `Base:`.
+    for plan in Path(".planning").glob("phase-*.md"):
+        base = re.search(r"^Base:\W*([0-9a-f]{7,40})", plan.read_text(encoding="utf-8"), re.M)
+        if base:
+            holders = git("branch", "--contains", base[1], "--format=%(refname:short)") or ""
+            holders = [name for name in holders.splitlines() if not name.startswith("phase/")]
+            if len(holders) == 1:
+                return holders[0]
+    raise Stop(f"cannot tell which branch '{current}' should be merged into; name it with --into")
+
+
+def session_status(pane):
+    """The session's status, or None once Claude is no longer running in the pane."""
+    try:
+        return herdr("agent", "get", pane)["agent"]["agent_status"]
+    except HerdrError as error:
+        if error.code in ("agent_not_found", "agent_not_running", "pane_not_found"):
+            return None
+        raise
+
+
+def submit(pane, command):
+    """Send a command to an idle session and see that it was taken.
+
+    Claude can miss the Enter while it is still starting, which leaves the
+    command in its prompt box. Enter is pressed again only if it is still there:
+    in a dialog, the last line with the cursor is an option.
+    """
+    herdr("agent", "prompt", pane, command)
+    for _ in range(6):
+        time.sleep(POLL)
+        if session_status(pane) not in ("idle", "done"):
+            return
+        cursor = [line.strip() for line in herdr("agent", "read", pane, "--source", "visible").splitlines()
+                  if line.strip().startswith("❯")]
+        if not cursor or cursor[-1].lstrip("❯").strip() != command:
+            return
+        herdr("agent", "send-keys", pane, "enter")
+
+
+def open_session(at, claude_args):
+    """Give the step to a Claude session, in a tab of its own, and return its pane."""
+    command = f"/workflow:plan {at.phase}" if at.step == "plan" else "/workflow:build"
+    label = f"{at.step}-{at.phase}"
+
+    # A session that an earlier run left behind is still on this step. Starting
+    # a second one would put two of them to work in the same checkout.
+    for agent in herdr("agent", "list")["agents"]:
+        if (agent.get("name") or "").startswith(f"{label}-") and agent.get("cwd") == os.getcwd():
+            pane = agent["pane_id"]
+            say(f"{label}: picking up the session that is already open in {agent['tab_id']}")
+            if agent["agent_status"] in ("idle", "done"):
+                submit(pane, command)
+            return pane
+
+    tab = herdr("tab", "create", "--workspace", os.environ["HERDR_WORKSPACE_ID"],
+                "--cwd", os.getcwd(), "--label", label, "--no-focus")
+    pane = tab["root_pane"]["pane_id"]
+    say(f"{label}: started in tab {tab['tab']['tab_id']}")
+    name = f"{label}-{pane.replace(':', '').lower()}"
+    try:
+        herdr("agent", "start", name, "--kind", "claude", "--pane", pane, "--", *claude_args)
+    except HerdrError as error:
+        if error.code != "agent_not_ready":
+            raise
+        notify(label, "Claude needs an answer before it can start", "request")
+        while (status := session_status(pane)) not in ("idle", "done"):
+            if status is None:
+                raise Stop(f"{label}: Claude exited before it started")
+            time.sleep(POLL)
+    submit(pane, command)
+    return pane
+
+
+def run_step(at, claude_args):
+    """Run one step and return once it is finished."""
+    label = f"{at.step}-{at.phase}"
+    pane = open_session(at, claude_args)
+    last, idle_since, asked = None, None, False
+    while True:
+        time.sleep(POLL)
+        status = session_status(pane)
+        if status is None:
+            if advanced(at, position()):
+                return
+            raise Stop(f"{label}: its Claude session ended before the step was finished")
+        if status not in ("idle", "done"):
+            # herdr itself notifies about a blocked session.
+            if status != last and status in ("working", "blocked"):
+                say(f"{label}: {'waiting for your answer in its tab' if status == 'blocked' else status}")
+                last = status
+            idle_since, asked = None, False
+            continue
+        # Idle is not proof of anything: a command may be running in the
+        # background, or herdr may not know the dialog. The files decide.
+        idle_since = idle_since or time.monotonic()
+        idle = time.monotonic() - idle_since
+        if idle < SETTLE:
+            continue
+        now = position()
+        if advanced(at, now):
+            return
+        if idle >= STALLED and not asked:
+            why = f"'{now.branch}' is not merged" if now.step == "merge" else "the step is not finished"
+            notify(label, f"Claude stopped but {why}; look at its tab", "request")
+            asked, last = True, None
+
+
+def run(options, claude_args):
+    into = options.into or merge_target()
+    if git("rev-parse", "--verify", "--quiet", f"refs/heads/{into}") is None:
+        raise Stop(f"there is no local branch '{into}'")
+    # Kept in the git directory so that a step's session can be resumed later.
+    unattended = Path(git("rev-parse", "--git-path", "workflow-unattended.md")).resolve()
+    unattended.write_text(UNATTENDED.format(into=into), encoding="utf-8")
+    built = 0
+    while True:
+        at = position()
+        if at.step == "finished":
+            return "every phase in the roadmap is done"
+        if at.step == "merge":
+            raise Stop(f"'{at.branch}' is closed out but not merged; merge it, then run this again")
+        if at.step == "plan" and options.max_phases and built >= options.max_phases:
+            return f"built {built} phase{'s' if built > 1 else ''}, the limit for this run; phase {at.phase} is next"
+        model = options.plan_model if at.step == "plan" else options.build_model
+        run_step(at, [
+            "--plugin-dir", str(PLUGIN),
+            "--append-system-prompt-file", str(unattended),
+            *(["--model", model] if model else []),
+            *claude_args,
+        ])
+        say(f"{at.step}-{at.phase}: finished")
+        built += at.step == "build"
+
+
+def main(argv):
+    claude_args = []
+    if "--" in argv:
+        split = argv.index("--")
+        argv, claude_args = argv[:split], argv[split + 1:]
+    parser = argparse.ArgumentParser(
+        prog="workflow", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--max-phases", type=int, default=1, metavar="N",
+                        help="stop after building N phases; 0 for no limit (default: 1)")
+    parser.add_argument("--into", metavar="BRANCH",
+                        help="branch that finished phases are merged into (default: the current one)")
+    parser.add_argument("--plan-model", metavar="MODEL", help="model for the planning sessions")
+    parser.add_argument("--build-model", metavar="MODEL", help="model for the building sessions")
+    options = parser.parse_args(argv)
+    if options.max_phases < 0:
+        parser.error("--max-phases cannot be negative")
+
+    if os.environ.get("HERDR_ENV") != "1" or not os.environ.get("HERDR_WORKSPACE_ID"):
+        sys.exit("workflow: not running inside herdr. Start `herdr` and run this in one of its panes.")
+    for program in ("herdr", "git", "claude"):
+        if not shutil.which(program):
+            sys.exit(f"workflow: `{program}` is not on PATH")
+    lock_path = git("rev-parse", "--git-path", "workflow.lock")
+    if lock_path is None:
+        sys.exit("workflow: not a git repository")
+
+    with open(lock_path, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit("workflow: already running in this checkout")
+        try:
+            notify("workflow", run(options, claude_args), "done")
+        except (Stop, HerdrError) as error:
+            notify("workflow stopped", str(error), "request")
+            return 1
+        except KeyboardInterrupt:
+            print()
+            say("stopped watching; a session that is working carries on. Run this again to pick it up.")
+            return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
