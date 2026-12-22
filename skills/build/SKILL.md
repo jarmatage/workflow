@@ -71,7 +71,7 @@ changed the design.
 2. Carry what outlives the phase into `.planning/PROJECT.md`, keeping each line's basis: the phase's decisions and `Decided` lines into `## Decisions`, the other findings into `## Findings`. Where one contradicts or narrows a line already there, or its stated reason, rewrite that line. Then drop findings that a test now enforces or the code makes obvious, and decisions about things that no longer exist.
 3. Delete the phase file and commit.
 4. Report what was built, what you decided, and what you did about each review point, with the reason for any you rejected.
-5. Propose at most three gotchas for the project's `CLAUDE.md`: things that cost time here and that no tool enforces. Add only those the user accepts.
+5. Propose at most three gotchas: things that cost time here and that no tool enforces. Add only those the user accepts: to a `.claude/rules/` file with `paths:` frontmatter if tied to certain files, else to `CLAUDE.md`.
 6. Ask whether to merge the branch.
 
 Next: `/clear`, then `/workflow:plan`.
