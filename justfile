@@ -3,9 +3,10 @@
 default:
     @just --list
 
-# Test the session-start hook and the size budgets
+# Test the session-start hook, the size budgets and the runner
 test:
     sh tests/test.sh
+    python3 tests/test_runner.py
 
 # Validate the plugin and marketplace manifests
 validate:
