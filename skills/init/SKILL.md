@@ -29,15 +29,14 @@ top-level module is responsible for, how it is tested, what looks fragile.
 You need: what is being built and for whom, what success looks like, what is
 out of scope, and the hard constraints (platforms, dependencies, performance,
 compatibility, dates). Take what the request and the repository already
-answer. Ask for the rest in batches, each question with your recommended
-answer, and push back on vague answers. Stop when you could write a check for
-every phase.
+answer and ask for the rest, each question with your recommended answer. Stop
+when you could write a check for every phase.
 
 ## 3. Write
 
 `.planning/PROJECT.md`. Everything above `## Decisions` stays under a page; the
-two logs below it grow by one line per entry, and a line that turns out wrong
-is rewritten, not contradicted by a new one:
+two logs below it hold one line per entry, and a line that turns out wrong is
+rewritten, not contradicted by a new one:
 
 ```markdown
 # <project>
