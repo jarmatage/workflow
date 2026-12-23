@@ -179,14 +179,22 @@ class RunnerTest(unittest.TestCase):
 
     def test_what_a_session_is_started_with(self):
         herdr = FakeHerdr(self.plan_and_build())
-        self.run_with(herdr, "--plan-model", "opus", "--", "--permission-mode", "auto")
+        self.run_with(herdr, "--", "--permission-mode", "auto")
         (plan, plan_args), (build, build_args) = herdr.starts
         self.assertRegex(plan, r"^plan-2-[a-z0-9]+$")
         self.assertRegex(build, r"^build-2-[a-z0-9]+$")
-        self.assertEqual(plan_args[-4:], ("--model", "opus", "--permission-mode", "auto"))
-        self.assertNotIn("--model", build_args)
+        self.assertEqual(plan_args[4:], ("--model", "opus", "--effort", "high", "--permission-mode", "auto"))
+        self.assertEqual(build_args[4:], ("--model", "opus", "--effort", "medium", "--permission-mode", "auto"))
         self.assertEqual(plan_args[:2], ("--plugin-dir", str(SCRIPT.parent.parent)))
         self.assertIn("local branch `main`", Path(plan_args[3]).read_text())
+
+    def test_model_and_effort_are_set_per_step(self):
+        herdr = FakeHerdr(self.plan_and_build())
+        self.run_with(herdr, "--plan-model", "fable", "--plan-effort", "max",
+                      "--build-model", "sonnet", "--build-effort", "low")
+        (_, plan_args), (_, build_args) = herdr.starts
+        self.assertEqual(plan_args[4:], ("--model", "fable", "--effort", "max"))
+        self.assertEqual(build_args[4:], ("--model", "sonnet", "--effort", "low"))
 
     # Not moving on too early
 
