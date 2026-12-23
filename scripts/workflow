@@ -26,6 +26,7 @@ from typing import NamedTuple
 POLL = 5  # seconds between looks at a session
 SETTLE = 5  # how long a session must stay idle before its step can count as finished
 STALLED = 180  # idle this long with the step unfinished: the user is needed
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # what `claude --effort` accepts
 
 PLUGIN = Path(__file__).resolve().parent.parent
 
@@ -265,11 +266,14 @@ def run(options, claude_args):
             raise Stop(f"'{at.branch}' is closed out but not merged; merge it, then run this again")
         if at.step == "plan" and options.max_phases and built >= options.max_phases:
             return f"built {built} phase{'s' if built > 1 else ''}, the limit for this run; phase {at.phase} is next"
-        model = options.plan_model if at.step == "plan" else options.build_model
+        if at.step == "plan":
+            model, effort = options.plan_model, options.plan_effort
+        else:
+            model, effort = options.build_model, options.build_effort
         run_step(at, [
             "--plugin-dir", str(PLUGIN),
             "--append-system-prompt-file", str(unattended),
-            *(["--model", model] if model else []),
+            "--model", model, "--effort", effort,
             *claude_args,
         ])
         say(f"{at.step}-{at.phase}: finished")
@@ -287,8 +291,14 @@ def main(argv):
                         help="stop after building N phases; 0 for no limit (default: 1)")
     parser.add_argument("--into", metavar="BRANCH",
                         help="branch that finished phases are merged into (default: the current one)")
-    parser.add_argument("--plan-model", metavar="MODEL", help="model for the planning sessions")
-    parser.add_argument("--build-model", metavar="MODEL", help="model for the building sessions")
+    parser.add_argument("--plan-model", default="opus", metavar="MODEL",
+                        help="model for the planning sessions (default: %(default)s)")
+    parser.add_argument("--plan-effort", default="high", choices=EFFORTS,
+                        help="effort level for the planning sessions (default: %(default)s)")
+    parser.add_argument("--build-model", default="opus", metavar="MODEL",
+                        help="model for the building sessions (default: %(default)s)")
+    parser.add_argument("--build-effort", default="medium", choices=EFFORTS,
+                        help="effort level for the building sessions (default: %(default)s)")
     options = parser.parse_args(argv)
     if options.max_phases < 0:
         parser.error("--max-phases cannot be negative")
