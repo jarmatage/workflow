@@ -41,9 +41,13 @@ pane at the project's root:
 ```sh
 workflow                                   # plan and build one phase, then stop
 workflow --max-phases 3                    # or three; 0 for no limit
-workflow --plan-model opus --build-model sonnet
+workflow --plan-effort xhigh --build-model sonnet --build-effort high
 workflow -- --permission-mode auto         # arguments for every Claude session
 ```
+
+Planning sessions run on Opus at high effort and building sessions on Opus at
+medium effort, unless `--plan-model`, `--plan-effort`, `--build-model` or
+`--build-effort` says otherwise.
 
 It needs Python 3.9 or later, and stops at once if it is not inside herdr.
 
